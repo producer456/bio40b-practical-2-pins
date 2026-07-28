@@ -535,12 +535,13 @@ function renderPins() {
             del.className = 'pin-del';
             del.textContent = '×';
             del.title = 'Delete this pin';
+            del.dataset.pinId = pin.id;
             del.style.left = 'calc(' + (pin.x * 100) + '% + ' + pxAtScale(18) + ')';
             del.style.top = 'calc(' + (pin.y * 100) + '% + ' + pxAtScale(18) + ')';
-            del.addEventListener('click', function (e) {
-                e.stopPropagation();
-                deletePin(pin.id);
-            });
+            // No click listener on purpose: closing the label editor re-renders
+            // this layer, so a click listener here can be destroyed between
+            // pointerdown and click and never fire. The pointer gesture below
+            // carries the id instead.
             layer.appendChild(del);
         }
 
@@ -740,8 +741,15 @@ function onViewportPointerDown(e) {
     const cls = e.target.classList;
     const pinEl = (cls && cls.contains('pin')) ? e.target : null;
     const tagEl = (cls && cls.contains('pin-tag')) ? e.target : null;
+    const delEl = (cls && cls.contains('pin-del')) ? e.target : null;
 
-    if (editorEl) closeEditor(true);
+    // Read the ids before anything re-renders; datasets survive detachment.
+    const delId = delEl ? delEl.dataset.pinId : null;
+    const pinId = pinEl ? pinEl.dataset.pinId : null;
+    const tagId = tagEl ? tagEl.dataset.pinId : null;
+
+    // Deleting discards whatever is half-typed; everything else keeps it.
+    if (editorEl) closeEditor(!delId);
 
     gesture = {
         pointerId: e.pointerId,
@@ -750,8 +758,9 @@ function onViewportPointerDown(e) {
         lastX: e.clientX,
         lastY: e.clientY,
         moved: false,
-        pinId: pinEl ? pinEl.dataset.pinId : null,
-        tagId: tagEl ? tagEl.dataset.pinId : null,
+        pinId: pinId,
+        tagId: tagId,
+        delId: delId,
         grabDX: 0,
         grabDY: 0
     };
@@ -801,7 +810,7 @@ function onViewportPointerMove(e) {
             pin.ly = clamp01((p.y + gesture.grabDY) / H);
             renderPins();
         }
-    } else if (scale > 1.001) {
+    } else if (!gesture.delId && scale > 1.001) {
         panX += e.clientX - gesture.lastX;
         panY += e.clientY - gesture.lastY;
         $('image-viewport').classList.add('panning');
@@ -820,6 +829,14 @@ function onViewportPointerUp(e) {
     $('image-viewport').classList.remove('panning');
     try { $('image-viewport').releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
 
+    if (g.delId) {
+        // Forgiving on a wobbly pen or fingertip, but a deliberate drag away
+        // from the button is treated as a change of mind.
+        const slip = Math.abs(e.clientX - g.startX) + Math.abs(e.clientY - g.startY);
+        if (slip < 24) deletePin(g.delId);     // never falls through to placing one
+        return;
+    }
+
     if (g.pinId) {
         if (g.moved) { savePins(); renderPins(); }
         else { openEditor(g.pinId); }
@@ -833,10 +850,6 @@ function onViewportPointerUp(e) {
     }
 
     if (g.moved) return;                       // that was a pan, not a tap
-
-    if (e.target && e.target.classList && e.target.classList.contains('pin-del')) {
-        return;                                // its own click handler deals with it
-    }
 
     const pos = clientToNorm(e.clientX, e.clientY);
     if (pos) addPin(pos.x, pos.y);
