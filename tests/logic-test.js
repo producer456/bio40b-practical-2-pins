@@ -177,6 +177,30 @@ check('shuffle keeps blocks intact', qShuf.map(function (b) { return b.pinIds.le
 check('shuffle keeps slide grouping',
     qShuf.map(function (b) { return b.slideId; }).sort(), ['slideA', 'slideB']);
 
+/* ---- rectEdgePoint (leader lines from label box to pin) ---- */
+// Label centred at (100,100), 40 wide by 20 tall -> half extents 20 x 10.
+check('pin straight below meets the bottom edge',
+    L.rectEdgePoint(100, 100, 20, 10, 100, 200), { x: 100, y: 110 });
+check('pin straight above meets the top edge',
+    L.rectEdgePoint(100, 100, 20, 10, 100, 0), { x: 100, y: 90 });
+check('pin to the right meets the right edge',
+    L.rectEdgePoint(100, 100, 20, 10, 300, 100), { x: 120, y: 100 });
+check('pin to the left meets the left edge',
+    L.rectEdgePoint(100, 100, 20, 10, 0, 100), { x: 80, y: 100 });
+check('diagonal exits whichever edge comes first',
+    L.rectEdgePoint(100, 100, 20, 10, 200, 200), { x: 110, y: 110 });
+check('pin inside the label gets no line',
+    L.rectEdgePoint(100, 100, 20, 10, 105, 103), null);
+check('pin exactly on the edge gets no line',
+    L.rectEdgePoint(100, 100, 20, 10, 120, 100), null);
+check('pin exactly at the centre gets no line',
+    L.rectEdgePoint(100, 100, 20, 10, 100, 100), null);
+
+/* ---- clamp01 (labels cannot be dragged off the image) ---- */
+check('clamps below zero', L.clamp01(-0.4), 0);
+check('clamps above one', L.clamp01(1.7), 1);
+check('leaves a fraction alone', L.clamp01(0.42), 0.42);
+
 /* ---- formatClock ---- */
 check('two minutes', L.formatClock(120), '2:00');
 check('rounds up part seconds', L.formatClock(119.2), '2:00');

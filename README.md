@@ -21,7 +21,12 @@ under `bio40b_p2_`.
 **Build mode**
 
 - Tap the image to drop a pin, type what it is, Enter.
-- Drag a pin to nudge it; tap a pin (or its tag) to rename; `×` to delete.
+- Drag a pin to nudge it; tap a pin (or its label) to rename; `×` to delete.
+- **Drag a label anywhere you like** — a dotted leader line keeps it connected
+  to its pin, so labels can sit clear of the structure instead of covering it.
+  Drop one back on top of its pin and it reverts to tracking the pin. Moved
+  labels are stored as `lx`/`ly` alongside the pin and travel through
+  export/import and the repo preset.
 - Pinch, scroll or use the zoom buttons for precise placement — pins keep a
   constant on-screen size at any zoom, and tags hide past 160% so they don't
   cover the model.

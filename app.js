@@ -161,6 +161,25 @@ function countQuestions(blocks) {
     return blocks.reduce(function (n, b) { return n + b.pinIds.length; }, 0);
 }
 
+/* Where a leader line should meet a label box: walk from the label's centre
+   toward the pin and stop at the box edge, so the dotted line touches the
+   label rather than disappearing under it.
+     cx, cy   label centre
+     hw, hh   label half-width / half-height
+     px, py   the pin
+   Returns null when the pin sits inside the label — then no line is wanted. */
+function rectEdgePoint(cx, cy, hw, hh, px, py) {
+    const dx = px - cx, dy = py - cy;
+    if (!dx && !dy) return null;
+    const tx = dx ? Math.abs(hw / dx) : Infinity;
+    const ty = dy ? Math.abs(hh / dy) : Infinity;
+    const t = Math.min(tx, ty);
+    if (!isFinite(t) || t >= 1) return null;
+    return { x: cx + dx * t, y: cy + dy * t };
+}
+
+function clamp01(v) { return Math.min(1, Math.max(0, v)); }
+
 function formatClock(sec) {
     const s = Math.max(0, Math.ceil(sec));
     return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
@@ -174,6 +193,8 @@ const LOGIC = {
     gradeAnswer: gradeAnswer,
     buildQueue: buildQueue,
     countQuestions: countQuestions,
+    rectEdgePoint: rectEdgePoint,
+    clamp01: clamp01,
     formatClock: formatClock,
     shuffleInPlace: shuffleInPlace
 };
@@ -240,12 +261,20 @@ function sanitizePins(raw) {
             if (!p || typeof p !== 'object') return;
             const x = Number(p.x), y = Number(p.y);
             if (!isFinite(x) || !isFinite(y)) return;
-            kept.push({
+            const pin = {
                 id: String(p.id || ('p' + (nextPinSeq++))),
                 x: Math.min(1, Math.max(0, x)),
                 y: Math.min(1, Math.max(0, y)),
                 label: String(p.label || '')
-            });
+            };
+            // lx/ly are only present once the label has been dragged off its
+            // default spot; absent means "park it just above the pin".
+            const lx = Number(p.lx), ly = Number(p.ly);
+            if (isFinite(lx) && isFinite(ly)) {
+                pin.lx = Math.min(1, Math.max(0, lx));
+                pin.ly = Math.min(1, Math.max(0, ly));
+            }
+            kept.push(pin);
         });
         if (kept.length) clean[slideId] = kept;
     });
@@ -434,41 +463,72 @@ function clientToNorm(clientX, clientY) {
     return { x: x, y: y };
 }
 
+/* Client coords -> px within the image box's own (unzoomed) coordinate space,
+   which is what label positions and leader lines are expressed in. */
+function clientToContainerPx(clientX, clientY) {
+    const container = $('image-container');
+    const rect = container.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    return {
+        x: (clientX - rect.left) / rect.width * container.offsetWidth,
+        y: (clientY - rect.top) / rect.height * container.offsetHeight
+    };
+}
+
+/* Dropped a label back roughly where it started? Forget the manual position
+   so it goes back to tracking its pin. */
+function settleLabel(pinId) {
+    const pin = findPin(currentSlide, pinId);
+    const here = labelPos[pinId], home = autoLabelPos[pinId];
+    if (!pin || !here || !home) return;
+    const dx = here.x - home.x, dy = here.y - home.y;
+    if (Math.sqrt(dx * dx + dy * dy) <= 10) {
+        delete pin.lx;
+        delete pin.ly;
+    }
+}
+
 /* ---- pin rendering ---- */
 
 /* Offsets that must stay a constant size on screen have to be divided by the
    zoom, because they live inside the scaled container. */
 function pxAtScale(px) { return (px / scale).toFixed(2) + 'px'; }
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/* Where each label ended up this render, in container px. Used to anchor the
+   inline editor and to decide whether a dropped label has come home. */
+let labelPos = {};
+let autoLabelPos = {};
+
+let draggingPinId = null;
+let draggingTagId = null;
+
 function renderPins() {
     const layer = $('markers-layer');
+    const lines = $('lines-layer');
     layer.textContent = '';
+    while (lines.firstChild) lines.removeChild(lines.firstChild);
+
+    const container = $('image-container');
+    const W = container.offsetWidth, H = container.offsetHeight;
     const list = slidePins(currentSlide);
     const showTags = scale <= 1.6;
+    const inv = 1 / scale;
+    const gap = 14 * inv;          // breathing room between pin and label
+    labelPos = {};
+    autoLabelPos = {};
 
     list.forEach(function (pin) {
         const dot = document.createElement('div');
-        dot.className = 'pin' + (pin.id === selectedPinId ? ' selected' : '');
+        dot.className = 'pin' +
+            (pin.id === selectedPinId ? ' selected' : '') +
+            (pin.id === draggingPinId ? ' dragging' : '');
         dot.style.left = (pin.x * 100) + '%';
         dot.style.top = (pin.y * 100) + '%';
         dot.dataset.pinId = pin.id;
         dot.title = pin.label || 'Unnamed pin';
         layer.appendChild(dot);
-
-        if (showTags) {
-            const tag = document.createElement('div');
-            const named = String(pin.label || '').trim();
-            tag.className = 'pin-tag' + (named ? '' : ' unnamed');
-            tag.textContent = named || 'name me';
-            tag.style.left = (pin.x * 100) + '%';
-            tag.style.top = 'calc(' + (pin.y * 100) + '% - ' + pxAtScale(16) + ')';
-            tag.dataset.pinId = pin.id;
-            tag.addEventListener('click', function (e) {
-                e.stopPropagation();
-                openEditor(pin.id);
-            });
-            layer.appendChild(tag);
-        }
 
         if (pin.id === selectedPinId) {
             const del = document.createElement('div');
@@ -482,6 +542,51 @@ function renderPins() {
                 deletePin(pin.id);
             });
             layer.appendChild(del);
+        }
+
+        if (!showTags || !W || !H) return;
+
+        const named = String(pin.label || '').trim();
+        const tag = document.createElement('div');
+        tag.className = 'pin-tag' +
+            (named ? '' : ' unnamed') +
+            (pin.lx === undefined ? '' : ' placed') +
+            (pin.id === draggingTagId ? ' dragging' : '');
+        tag.textContent = named || 'name me';
+        tag.dataset.pinId = pin.id;
+        layer.appendChild(tag);
+
+        // Measure first — the label's size decides where it can sit.
+        const hw = tag.offsetWidth * inv / 2;
+        const hh = tag.offsetHeight * inv / 2;
+        const px = pin.x * W, py = pin.y * H;
+
+        const auto = {
+            x: Math.min(W - hw, Math.max(hw, px)),
+            y: Math.min(H - hh, Math.max(hh, py - gap - hh))
+        };
+        autoLabelPos[pin.id] = auto;
+
+        const centre = (pin.lx === undefined)
+            ? auto
+            : {
+                x: Math.min(W - hw, Math.max(hw, pin.lx * W)),
+                y: Math.min(H - hh, Math.max(hh, pin.ly * H))
+            };
+        labelPos[pin.id] = centre;
+
+        tag.style.left = centre.x + 'px';
+        tag.style.top = centre.y + 'px';
+
+        const edge = rectEdgePoint(centre.x, centre.y, hw, hh, px, py);
+        if (edge) {
+            const ln = document.createElementNS(SVG_NS, 'line');
+            ln.setAttribute('class', 'leader' + (named ? '' : ' unnamed'));
+            ln.setAttribute('x1', edge.x);
+            ln.setAttribute('y1', edge.y);
+            ln.setAttribute('x2', px);
+            ln.setAttribute('y2', py);
+            lines.appendChild(ln);
         }
     });
 
@@ -594,9 +699,17 @@ function openEditor(pinId) {
     input.autocomplete = 'off';
     input.spellcheck = false;
     input.dataset.pinId = pinId;
-    input.style.left = (pin.x * 100) + '%';
-    input.style.top = 'calc(' + (pin.y * 100) + '% - ' + pxAtScale(20) + ')';
-    input.style.transform = 'translate(-50%, -100%) scale(' + (1 / scale) + ')';
+    // Anchor the editor on the label, wherever the label has been dragged to.
+    const anchor = labelPos[pinId];
+    if (anchor) {
+        input.style.left = anchor.x + 'px';
+        input.style.top = anchor.y + 'px';
+        input.style.transform = 'translate(-50%, -50%) scale(' + (1 / scale) + ')';
+    } else {
+        input.style.left = (pin.x * 100) + '%';
+        input.style.top = 'calc(' + (pin.y * 100) + '% - ' + pxAtScale(20) + ')';
+        input.style.transform = 'translate(-50%, -100%) scale(' + (1 / scale) + ')';
+    }
 
     input.addEventListener('keydown', function (e) {
         if (e.key === 'Enter') { e.preventDefault(); closeEditor(true); }
@@ -619,9 +732,14 @@ let gesture = null;
 function onViewportPointerDown(e) {
     if (e.button !== undefined && e.button !== 0) return;
     if (editorEl && e.target === editorEl) return;
+    // The zoom buttons sit inside the viewport; without this, tapping one also
+    // drops a pin on the image underneath it.
+    if (e.target.closest && e.target.closest('.zoom-controls')) { gesture = null; return; }
 
     const vp = $('image-viewport');
-    const pinEl = e.target.classList && e.target.classList.contains('pin') ? e.target : null;
+    const cls = e.target.classList;
+    const pinEl = (cls && cls.contains('pin')) ? e.target : null;
+    const tagEl = (cls && cls.contains('pin-tag')) ? e.target : null;
 
     if (editorEl) closeEditor(true);
 
@@ -633,13 +751,30 @@ function onViewportPointerDown(e) {
         lastY: e.clientY,
         moved: false,
         pinId: pinEl ? pinEl.dataset.pinId : null,
-        pinEl: pinEl
+        tagId: tagEl ? tagEl.dataset.pinId : null,
+        grabDX: 0,
+        grabDY: 0
     };
 
     if (pinEl) {
-        pinEl.classList.add('dragging');
+        draggingPinId = gesture.pinId;
         selectedPinId = gesture.pinId;
     }
+
+    if (tagEl) {
+        // Remember where in the label the grab happened, so it doesn't jump
+        // its own centre under the finger on the first move.
+        const centre = labelPos[gesture.tagId];
+        const p = clientToContainerPx(e.clientX, e.clientY);
+        if (centre && p) {
+            gesture.grabDX = centre.x - p.x;
+            gesture.grabDY = centre.y - p.y;
+        }
+        draggingTagId = gesture.tagId;
+        selectedPinId = gesture.tagId;
+        renderPins();
+    }
+
     try { vp.setPointerCapture(e.pointerId); } catch (err) { /* not fatal */ }
 }
 
@@ -656,6 +791,16 @@ function onViewportPointerMove(e) {
             const pin = findPin(currentSlide, gesture.pinId);
             if (pin) { pin.x = pos.x; pin.y = pos.y; renderPins(); }
         }
+    } else if (gesture.tagId) {
+        const p = clientToContainerPx(e.clientX, e.clientY);
+        const container = $('image-container');
+        const W = container.offsetWidth, H = container.offsetHeight;
+        const pin = findPin(currentSlide, gesture.tagId);
+        if (p && pin && W && H) {
+            pin.lx = clamp01((p.x + gesture.grabDX) / W);
+            pin.ly = clamp01((p.y + gesture.grabDY) / H);
+            renderPins();
+        }
     } else if (scale > 1.001) {
         panX += e.clientX - gesture.lastX;
         panY += e.clientY - gesture.lastY;
@@ -670,8 +815,9 @@ function onViewportPointerUp(e) {
     if (!gesture || e.pointerId !== gesture.pointerId) return;
     const g = gesture;
     gesture = null;
+    draggingPinId = null;
+    draggingTagId = null;
     $('image-viewport').classList.remove('panning');
-    if (g.pinEl) g.pinEl.classList.remove('dragging');
     try { $('image-viewport').releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
 
     if (g.pinId) {
@@ -679,11 +825,17 @@ function onViewportPointerUp(e) {
         else { openEditor(g.pinId); }
         return;
     }
+
+    if (g.tagId) {
+        if (g.moved) { settleLabel(g.tagId); savePins(); renderPins(); }
+        else { renderPins(); openEditor(g.tagId); }
+        return;
+    }
+
     if (g.moved) return;                       // that was a pan, not a tap
 
-    if (e.target && e.target.classList &&
-        (e.target.classList.contains('pin-tag') || e.target.classList.contains('pin-del'))) {
-        return;                                // their own handlers deal with it
+    if (e.target && e.target.classList && e.target.classList.contains('pin-del')) {
+        return;                                // its own click handler deals with it
     }
 
     const pos = clientToNorm(e.clientX, e.clientY);
@@ -1210,9 +1362,12 @@ function wire() {
     vp.addEventListener('pointerup', onViewportPointerUp);
     vp.addEventListener('pointercancel', function (e) {
         if (gesture && e.pointerId === gesture.pointerId) {
-            if (gesture.pinEl) gesture.pinEl.classList.remove('dragging');
+            const wasDragging = gesture.pinId || gesture.tagId;
             gesture = null;
+            draggingPinId = null;
+            draggingTagId = null;
             vp.classList.remove('panning');
+            if (wasDragging) { savePins(); renderPins(); }
         }
     });
     vp.addEventListener('wheel', function (e) {

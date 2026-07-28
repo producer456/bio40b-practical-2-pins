@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>BIOL 40B — Practical 2: Build Your Own Pins</title>
-    <link rel="stylesheet" href="styles.css?v=1">
+    <link rel="stylesheet" href="styles.css?v=2">
 </head>
 <body>
     <header>
@@ -33,6 +33,7 @@
                     </div>
                     <div class="image-container" id="image-container">
                         <img id="main-image" src="" alt="Lab slide" draggable="false">
+                        <svg id="lines-layer" xmlns="http://www.w3.org/2000/svg"></svg>
                         <div id="markers-layer"></div>
                     </div>
                 </div>
@@ -44,6 +45,8 @@
                         <p><b>Tap the image</b> to drop a pin, then type what it is.
                            Drag a pin to nudge it, tap the pin to rename, <b>&times;</b> to delete.
                            Everything saves as you go.</p>
+                        <p><b>Drag a label</b> out to a clear spot — a dotted line keeps it
+                           tied to its pin. Drop it back on the pin to let it sit there again.</p>
                         <p class="tip">Accept more than one wording by separating with a
                            slash — <i>Bicuspid valve / Mitral valve</i>. Anything in
                            (parentheses) is optional when you answer.</p>
@@ -194,6 +197,6 @@
 
     <script src="slides.js?v=1"></script>
     <script src="preset.js?v=1"></script>
-    <script src="app.js?v=1"></script>
+    <script src="app.js?v=2"></script>
 </body>
 </html>

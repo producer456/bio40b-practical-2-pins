@@ -62,7 +62,14 @@ def main():
             label = str(p.get("label", "")).strip()
             if not label:
                 continue  # an unnamed pin cannot be a question
-            kept.append({"x": round(x, 5), "y": round(y, 5), "label": label})
+            entry = {"x": round(x, 5), "y": round(y, 5), "label": label}
+            # Carry a hand-placed label position through, if there is one.
+            try:
+                entry["lx"] = round(float(p["lx"]), 5)
+                entry["ly"] = round(float(p["ly"]), 5)
+            except (KeyError, TypeError, ValueError):
+                pass
+            kept.append(entry)
         if kept:
             pins[slide_id] = kept
             total += len(kept)
